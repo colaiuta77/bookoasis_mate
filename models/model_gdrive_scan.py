@@ -42,6 +42,28 @@ class ScanEventBase(ModelBase):
     error = db.Column(db.Text)
     TERMINAL_STATUSES = ("completed", "failed")
 
+    @classmethod
+    def ensure_queue_indexes(cls):
+        from sqlalchemy import text
+        from sqlalchemy.exc import SQLAlchemyError
+
+        with F.app.app_context():
+            engine = F.db.session.get_bind(mapper=cls)
+            if engine.dialect.name != "sqlite":
+                return
+            table = cls.__tablename__
+            indexes = {"ready": "(status, ready_at)"}
+            if table == "gdrive_scan_event":
+                indexes["created"] = "(status, created_at)"
+                # 일반 ready 인덱스로는 확인이 끝난 완료 이력도 매번 읽습니다.
+                indexes["verify"] = "(status, ready_at) WHERE ready_at > completed_at"
+            try:
+                with engine.begin() as conn:
+                    for name, definition in indexes.items():
+                        conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{table}_{name} ON {table} {definition}"))
+            except SQLAlchemyError:
+                P.logger.exception(f"{table} 인덱스 생성 실패. 기존 조회 방식으로 계속합니다.")
+
     @staticmethod
     def _next_ready_at(now, buffer_seconds):
         seconds = max(0, min(int(buffer_seconds or 0), 3600))
@@ -129,16 +151,6 @@ class ScanEventBase(ModelBase):
         now = datetime.now()
         claimed = []
         with F.app.app_context():
-            folder_updates = {}
-            if quiet_seconds:
-                recent = (F.db.session.query(cls.path, cls.removed_path, cls.created_at)
-                          .filter(cls.status.in_(("queued", "retry")))
-                          .filter(cls.created_at > now - timedelta(seconds=quiet_seconds)).all())
-                for path, previous, created in recent:
-                    for value in (path, previous):
-                        if value:
-                            folder = posixpath.dirname(value) or "/"
-                            folder_updates[folder] = max(folder_updates.get(folder, created), created)
             candidates = (
                 F.db.session.query(cls)
                 .filter(cls.status.in_(("queued", "retry")))
@@ -147,6 +159,18 @@ class ScanEventBase(ModelBase):
                 .limit(limit)
                 .all()
             )
+            if not candidates:
+                return []
+            folder_updates = {}
+            if quiet_seconds and any(row.status == "queued" for row in candidates):
+                recent = (F.db.session.query(cls.path, cls.removed_path, cls.created_at)
+                          .filter(cls.status.in_(("queued", "retry")))
+                          .filter(cls.created_at > now - timedelta(seconds=quiet_seconds)).all())
+                for path, previous, created in recent:
+                    for value in (path, previous):
+                        if value:
+                            folder = posixpath.dirname(value) or "/"
+                            folder_updates[folder] = max(folder_updates.get(folder, created), created)
             for entity in candidates:
                 if quiet_seconds and entity.status == "queued":
                     latest = max([entity.created_at] + [folder_updates.get(posixpath.dirname(path) or "/", entity.created_at)
