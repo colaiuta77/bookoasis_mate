@@ -100,12 +100,12 @@
   <div id="gdrive_scan_file_check_options" style="display:none">
   {{ macros.setting_input_textarea('gdrive_scan_file_check_mappings', '파일 확인 경로 매핑', value=arg.get('gdrive_scan_file_check_mappings', ''), col='12', row='2', desc=['한 줄에 /BookOasis/경로|/FlaskFarm에서/보이는/경로를 입력합니다. 경로가 같아도 명시적으로 입력합니다.', '예: /mnt/gds/GDRIVE|/host/mnt/gds/GDRIVE. 오른쪽 루트 폴더가 없거나 접근할 수 없으면 삭제 성공으로 판단하지 않고 기다립니다.']) }}
   </div>
-  <input type="hidden" id="gdrive_scan_worker_interval" name="gdrive_scan_worker_interval" value="{{ arg.get('gdrive_scan_worker_interval', '2') }}">
   {{ macros.setting_input_text('gdrive_scan_extensions', '대상 파일 확장자', value=arg['gdrive_scan_extensions'], desc=['쉼표로 구분합니다.', '도서·오디오북·비디오북·자막과 메타데이터 보조 파일 확장자를 기본값으로 제공합니다.']) }}
   </div>
   <div id="gdrive_scan_advanced_settings" class="doctor-section" style="display:none">
-  <h4>고급 설정 · 대기 한도, 재시도, 연결 제한, 이력 보관</h4>
+  <h4>고급 설정 · 워커 주기, 대기 한도, 재시도, 연결 제한, 이력 보관</h4>
   <p class="doctor-muted">문제가 있을 때만 조정하세요. 접거나 숨겨도 기존 설정값은 유지됩니다.</p>
+  {{ macros.setting_input_int('gdrive_scan_worker_interval', '워커 확인 주기(초)', value=arg.get('gdrive_scan_worker_interval', '2'), min='1', max='60', desc=['스캔 대기열을 확인하는 간격입니다. Google Drive 변경 확인 주기와는 별개입니다.', '1~60초. 일반 환경은 2초(기본값), 저사양 NAS는 5~10초를 권장합니다. 주기를 늘리면 유휴 CPU 사용량이 줄어들 수 있지만 처리 시작이 늦어질 수 있습니다.']) }}
   {{ macros.setting_input_int('gdrive_scan_max_wait_seconds', '최대 버퍼 대기(초)', value=arg.get('gdrive_scan_max_wait_seconds', '600'), desc=['변경이 계속되는 폴더도 이벤트 수신 후 이 시간이 지나면 처리합니다. 기본 600초, 스캔 묶음 대기보다 작으면 묶음 대기를 적용합니다.']) }}
   <div id="gdrive_scan_file_check_advanced" style="display:none">
   {{ macros.setting_input_int('gdrive_scan_file_check_seconds', '파일 확인 주기(초)', value=arg.get('gdrive_scan_file_check_seconds', '20'), desc=['기본 20초, 5~300초. 대기 중에는 스캔을 요청하지 않으며 실패 재시도 횟수를 소모하지 않습니다.']) }}
@@ -471,6 +471,13 @@ $('body').on('click', '#gdrive_scan_rclone_config_btn', function(e) {
 
 $('#setting_save_btn').click(function(e) {
   e.preventDefault();
+  var interval = document.getElementById('gdrive_scan_worker_interval');
+  if (!interval.value || !interval.checkValidity()) {
+    gdriveScanShowSettingTab('advanced');
+    interval.focus();
+    notify('워커 확인 주기는 1~60초 사이의 정수로 입력하세요.', 'warning');
+    return;
+  }
   try {
     gdriveScanSerializeRoots();
   } catch (error) {
