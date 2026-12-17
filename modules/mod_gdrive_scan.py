@@ -143,7 +143,12 @@ class ModuleGDriveScan(PluginModuleBase):
         }
 
     def _settings(self):
-        model = P.ModelSetting
+        with F.app.app_context():
+            values = P.ModelSetting.to_dict()
+        if not isinstance(values, dict):
+            raise RuntimeError("설정 DB를 읽지 못했습니다. FlaskFarm 로그를 확인해 주세요.")
+        # FlaskFarm의 개별 get()과 같은 공백 처리로 한 번에 읽습니다.
+        model = {key: value.strip() if isinstance(value, str) else value for key, value in values.items()}
         extensions = str(model.get("gdrive_scan_extensions") or "").strip()
         legacy_extensions = {
             ".zip,.cbz,.epub,.pdf,.txt,.yaml,.xml,.json",
@@ -166,7 +171,7 @@ class ModuleGDriveScan(PluginModuleBase):
         return {
             "db_engine": model.get("db_engine") or "sqlite",
             "general_db_path": model.get("general_db_path"),
-            "adult_enabled": model.get_bool("adult_enabled"),
+            "adult_enabled": model.get("adult_enabled") == "True",
             "adult_db_path": model.get("adult_db_path"),
             "audiobook_db_path": model.get("audiobook_db_path"),
             "video_db_path": model.get("video_db_path"),
@@ -183,7 +188,7 @@ class ModuleGDriveScan(PluginModuleBase):
             "bookoasis_password": model.get("bookoasis_password"),
             "webhook_token": model.get("webhook_token"),
             "api_timeout": self._as_int(model.get("api_timeout"), 30, 1, 30),
-            "gdrive_scan_enabled": model.get_bool("gdrive_scan_enabled"),
+            "gdrive_scan_enabled": model.get("gdrive_scan_enabled") == "True",
             "gdrive_scan_input_mode": input_mode,
             "gdrive_scan_builtin_poll_seconds": self._as_int(
                 model.get("gdrive_scan_builtin_poll_seconds"), 60, 15, 3600
@@ -234,7 +239,7 @@ class ModuleGDriveScan(PluginModuleBase):
             "gdrive_scan_retention_days": self._as_int(
                 model.get("gdrive_scan_retention_days"), 30, 1, 3650
             ),
-            "gdrive_scan_auto_cleanup": model.get_bool("gdrive_scan_auto_cleanup"),
+            "gdrive_scan_auto_cleanup": model.get("gdrive_scan_auto_cleanup") == "True",
             "gdrive_scan_discord_webhook_url": str(
                 model.get("gdrive_scan_discord_webhook_url") or ""
             ).strip(),
@@ -1039,8 +1044,9 @@ class ModuleGDriveScan(PluginModuleBase):
             P.logger.error(traceback.format_exc())
         return False
 
-    def _process_once(self):
-        settings = self._settings()
+    def _process_once(self, settings=None):
+        if settings is None:
+            settings = self._settings()
         if self._stop_event.is_set() or not settings["gdrive_scan_enabled"] or self.model is None:
             return 0
         verification_backlog = self._verify_results(settings)
@@ -1131,12 +1137,13 @@ class ModuleGDriveScan(PluginModuleBase):
                 P.logger.error(f"변경 이벤트 복구 실패: {error}")
                 P.logger.error(traceback.format_exc())
         while not self._stop_event.is_set():
-            settings = self._settings()
-            interval = settings["gdrive_scan_worker_interval"]
+            interval = 2
             try:
-                self._cleanup_if_due(settings)
                 with self._queue_maintenance_lock:
-                    processed = self._process_once()
+                    settings = self._settings()
+                    interval = settings["gdrive_scan_worker_interval"]
+                    self._cleanup_if_due(settings)
+                    processed = self._process_once(settings)
                 if processed:
                     continue
             except Exception as error:
@@ -1149,16 +1156,21 @@ class ModuleGDriveScan(PluginModuleBase):
 
     def _collector_loop(self):
         while not self._stop_event.is_set():
-            settings = self._settings()
+            interval = 60
             try:
                 with self._collection_lock:
-                    self._poll_builtin_if_due(self._settings())
+                    settings = self._settings()
+                    interval = settings["gdrive_scan_builtin_poll_seconds"]
+                    self._poll_builtin_if_due(settings)
+                    if settings["gdrive_scan_enabled"] and settings["gdrive_scan_input_mode"] == "builtin":
+                        due = self._last_builtin_poll_monotonic + interval
+                        interval = max(0, due - time.monotonic())
             except Exception as error:
                 with self._worker_lock:
                     self._collector_state["last_error"] = str(error)
                 P.logger.error(f"Google Drive 변경 수집 오류 (스캔 대기열 처리는 계속됩니다): {error}")
                 P.logger.error(traceback.format_exc())
-            self._collector_wake_event.wait(settings["gdrive_scan_worker_interval"])
+            self._collector_wake_event.wait(interval)
             self._collector_wake_event.clear()
 
     def _clear_pending_events(self):
@@ -1235,6 +1247,8 @@ class ModuleGDriveScan(PluginModuleBase):
         return data
 
     def plugin_load(self):
+        if self.model is not None:
+            self.model.ensure_queue_indexes()
         if self.item_model is not None:
             self.item_model.ensure_schema()
         self.start_worker()

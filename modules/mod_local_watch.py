@@ -77,6 +77,7 @@ class ModuleLocalWatch(PluginModuleBase):
 
     def plugin_load(self):
         if self.model:
+            self.model.ensure_queue_indexes()
             self.model.recover_processing()
         try:
             if str(self._settings().get("local_watch_enabled")).lower() == "true":
